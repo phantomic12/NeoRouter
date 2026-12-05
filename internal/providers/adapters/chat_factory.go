@@ -63,6 +63,7 @@ var ChatAdapterNames = []providers.AdapterName{
 	providers.AdapterNous,
 	providers.AdapterCopilot,
 	providers.AdapterDevin,
+	providers.AdapterWorkBuddy,
 	providers.AdapterLocalRuntime,
 }
 
@@ -88,6 +89,8 @@ func (f *Factory) NewAdapter(def providers.Definition, deps providers.AdapterDep
 		return newCopilot(def, deps, f.Copilot), nil
 	case providers.AdapterDevin:
 		return newDevin(def, deps, f.Devin), nil
+	case providers.AdapterWorkBuddy:
+		return newWorkBuddy(def, deps), nil
 	case providers.AdapterNous:
 		isSignedIn := f.NousIsSignedIn
 		if isSignedIn == nil {

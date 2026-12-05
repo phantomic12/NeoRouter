@@ -7396,5 +7396,84 @@
     "quirks": {
       "timeoutMs": 600000
     }
+  },
+  {
+    "id": "workbuddy",
+    "label": "WorkBuddy",
+    "description": "Tencent's WorkBuddy plan: GPT, Gemini, Grok, GLM, Kimi and DeepSeek models through a ck_ API key.",
+    "category": "plan",
+    "website": "https://www.workbuddy.ai",
+    "keyUrl": "https://www.workbuddy.ai/profile/keys",
+    "adapter": "workbuddy",
+    "capabilities": [
+      "chat"
+    ],
+    "media": {},
+    "live": [],
+    "baseUrl": "https://www.workbuddy.ai/v2",
+    "editableBaseUrl": false,
+    "baseUrlSchemes": [
+      "https"
+    ],
+    "auth": {
+      "type": "header",
+      "header": "X-API-Key"
+    },
+    "keyOptional": false,
+    "fields": [],
+    "headers": {
+      "X-Agent-Intent": "craft",
+      "X-Agent-Purpose": "conversation",
+      "X-Agent-Runtime": "local-agent",
+      "X-Agent-Type": "main",
+      "X-IDE-Name": "WorkBuddy",
+      "X-IDE-Type": "WorkBuddy",
+      "X-IDE-Version": "5.9.3",
+      "X-Product": "SaaS",
+      "X-Product-Code": "workbuddy",
+      "X-Requested-With": "XMLHttpRequest"
+    },
+    "sessionHeader": "X-Conversation-ID",
+    "models": {
+      "path": "https://www.workbuddy.ai/v3/config",
+      "extraPaths": [],
+      "optIn": []
+    },
+    "extraModels": [],
+    "validate": {
+      "chatProbe": true,
+      "probeModels": [
+        "hy4flash-free"
+      ]
+    },
+    "billing": {
+      "defaultMode": "plan",
+      "freeTierAll": false,
+      "freeTierModels": [],
+      "localOnly": false,
+      "keylessOnly": false,
+      "source": "https://www.workbuddy.ai/",
+      "checkedAt": "2026-12-04",
+      "alwaysFree": [],
+      "trustListingFree": true,
+      "note": "Answered by the WorkBuddy plan's credits; a model the product config prices at x0.00 costs nothing."
+    },
+    "limits": {
+      "pool": "model",
+      "account": {},
+      "defaults": {},
+      "models": []
+    },
+    "quota": {
+      "headerPeriods": {
+        "requests": "minute",
+        "tokens": "minute"
+      },
+      "plainHeaderMetric": "rpm"
+    },
+    "quirks": {
+      "timeoutMs": 600000,
+      "userAgent": "WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0"
+    }
   }
 ]

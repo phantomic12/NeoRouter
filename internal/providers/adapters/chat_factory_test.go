@@ -29,6 +29,7 @@ func TestFactoryBuildsEveryChatDialect(t *testing.T) {
 		"cloudflare":       &cloudflare{},
 		"chatgpt":          &codexAdapter{},
 		"nous":             &nous{},
+		"workbuddy":        &workBuddy{},
 		"neorouter_local":  &localRuntime{},
 		"custom_anthropic": &anthropic{},
 	}
@@ -67,6 +68,10 @@ func TestFactoryBuildsEveryChatDialect(t *testing.T) {
 			}
 		case *localRuntime:
 			if _, ok := adapter.(*localRuntime); !ok {
+				t.Errorf("%s: built %T", id, adapter)
+			}
+		case *workBuddy:
+			if _, ok := adapter.(*workBuddy); !ok {
 				t.Errorf("%s: built %T", id, adapter)
 			}
 		}

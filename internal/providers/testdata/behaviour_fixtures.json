@@ -13459,6 +13459,40 @@
           "planNote": null
         }
       }
+    },
+    {
+      "id": "workbuddy",
+      "expect": {
+        "id": "workbuddy",
+        "label": "WorkBuddy",
+        "description": "Tencent's WorkBuddy plan: GPT, Gemini, Grok, GLM, Kimi and DeepSeek models through a ck_ API key.",
+        "category": "plan",
+        "website": "https://www.workbuddy.ai",
+        "keyUrl": "https://www.workbuddy.ai/profile/keys",
+        "capabilities": [
+          "chat"
+        ],
+        "baseUrl": "https://www.workbuddy.ai/v2",
+        "editableBaseUrl": false,
+        "keyOptional": false,
+        "fields": [],
+        "connect": null,
+        "billing": {
+          "defaultMode": "plan",
+          "freeTierAvailable": false,
+          "freeTierPartial": false,
+          "verified": false,
+          "hasAlwaysFreeModels": false,
+          "note": "Answered by the WorkBuddy plan's credits; a model the product config prices at x0.00 costs nothing.",
+          "source": "https://www.workbuddy.ai/",
+          "checkedAt": "2026-12-04",
+          "flatRate": null,
+          "slotWaitMs": 45000,
+          "slotMaxWaitMs": 300000,
+          "planAvailable": false,
+          "planNote": null
+        }
+      }
     }
   ]
 }

@@ -160,7 +160,7 @@ func TestDefinitionHelpers(t *testing.T) {
 			t.Fatal("empty auth type")
 		}
 	}
-	if len(Adapters) != 13 || len(Categories) != 9 || len(BillingModes) != 5 || len(LiveDialects) != 3 {
+	if len(Adapters) != 14 || len(Categories) != 9 || len(BillingModes) != 5 || len(LiveDialects) != 3 {
 		t.Fatalf("lists = %d %d %d %d", len(Adapters), len(Categories), len(BillingModes), len(LiveDialects))
 	}
 }
