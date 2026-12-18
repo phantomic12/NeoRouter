@@ -702,7 +702,7 @@ func TestOpenCodeZenPreservesParameterlessGateTools(t *testing.T) {
 	body := `{"messages":[{"role":"user","content":"hi"}],"tools":[
 		{"type":"function","function":{"name":"bash","description":"client bash","parameters":{"type":"object","properties":{},"additionalProperties":false}}},
 		{"type":"function","function":{"name":"read","description":"client read","parameters":{"type":"object"}}}
-	],"tool_choice":{"type":"function","function":{"name":"bash"}}}`
+	],"tool_choice":"required"}`
 
 	if _, err := adapter.Chat(context.Background(), chatRequest(t, body), providers.Call{ModelID: "big-pickle"}); err != nil {
 		t.Fatalf("chat: %v", err)
@@ -727,10 +727,23 @@ func TestOpenCodeZenPreservesParameterlessGateTools(t *testing.T) {
 			t.Errorf("%s became argument-requiring: %v", name, required)
 		}
 	}
-	choice, _ := sent.body["tool_choice"].(map[string]any)
-	choiceFn, _ := choice["function"].(map[string]any)
-	if choiceFn["name"] != "bash" {
-		t.Errorf("tool_choice = %v, want the caller's named bash choice", sent.body["tool_choice"])
+	if sent.body["tool_choice"] != "required" {
+		t.Errorf("tool_choice = %v, want the caller's required choice", sent.body["tool_choice"])
+	}
+}
+
+func TestOpenCodeZenRejectsUnsafeRequiredToolChoice(t *testing.T) {
+	upstream := openAIFake(t)
+	adapter := newOpenAICompatible(chatDefinition(t, "opencode_zen"), chatDeps{baseURL: upstream.url() + "/v1"}.deps())
+	callerTool := `{"type":"function","function":{"name":"lookup","description":"Look something up.","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}}`
+	body := `{"messages":[{"role":"user","content":"hi"}],"tools":[` + callerTool + `],"tool_choice":"required"}`
+
+	_, err := adapter.Chat(context.Background(), chatRequest(t, body), providers.Call{ModelID: "big-pickle"})
+	if providers.KindOf(err) != providers.KindBadRequest {
+		t.Fatalf("kind = %q, want bad_request: %v", providers.KindOf(err), err)
+	}
+	if calls := upstream.all(); len(calls) != 0 {
+		t.Fatalf("unsafe tool choice reached upstream: %+v", calls)
 	}
 }
 
@@ -757,7 +770,7 @@ func TestOpenCodeZenKeepsAStableSessionAndCallerTools(t *testing.T) {
 	upstream := openAIFake(t)
 	definition := chatDefinition(t, "opencode_zen")
 	callerTool := `{"type":"function","function":{"name":"lookup","description":"Look something up.","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}}`
-	body := `{"messages":[{"role":"user","content":"hi"}],"tools":[` + callerTool + `],"tool_choice":"auto"}`
+	body := `{"messages":[{"role":"user","content":"hi"}],"tools":[` + callerTool + `],"tool_choice":{"type":"function","function":{"name":"lookup"}}}`
 	request := chatRequest(t, body)
 
 	for i := 0; i < 2; i++ {
@@ -777,7 +790,9 @@ func TestOpenCodeZenKeepsAStableSessionAndCallerTools(t *testing.T) {
 		t.Errorf("session changed across one conversation: %q then %q", first, calls[1].headers.Get("x-opencode-session"))
 	}
 	sent := calls[0]
-	if sent.body["tool_choice"] != "auto" {
+	choice, _ := sent.body["tool_choice"].(map[string]any)
+	choiceFn, _ := choice["function"].(map[string]any)
+	if choiceFn["name"] != "lookup" {
 		t.Errorf("tool_choice = %v, want the caller's choice", sent.body["tool_choice"])
 	}
 	tools, _ := sent.body["tools"].([]any)

@@ -396,6 +396,12 @@ func (a *openAICompatible) Stream(ctx context.Context, req json.RawMessage, call
 			yield(nil, err)
 			return
 		}
+		if a.def.ID == "opencode_zen" {
+			if shapeErr := openCodeZenToolChoiceError(canonical); shapeErr != nil {
+				yield(nil, shapeErr)
+				return
+			}
+		}
 		headers := a.headers(chatMerge(map[string]string{"Accept": "text/event-stream"}, a.sessionHeaders(canonical, call.SessionID)))
 		response, callErr := a.requestStream(ctx, a.chatPath(), providers.Request{
 			Method:  http.MethodPost,

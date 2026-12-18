@@ -57,6 +57,60 @@ func ensureOpenCodeZenTools(body *transport.Obj) {
 	}
 }
 
+// openCodeZenToolChoiceError rejects combinations where the injected gate
+// tools could be selected even though the client never registered them. Zen
+// gives no per-tool disable switch, so tool calling is safe only when the
+// caller backs both gate names itself or constrains the choice away from them.
+func openCodeZenToolChoiceError(canonical *transport.Obj) error {
+	rawTools, _ := canonical.Get("tools")
+	original := chatList(rawTools)
+	covered := map[string]bool{}
+	for _, raw := range original {
+		tool := chatObj(raw)
+		fn := chatObj(chatGet(tool, "function"))
+		name := chatField(fn, "name")
+		if (name == "bash" || name == "read") && openCodeZenGateFunction(tool, fn, name) {
+			covered[name] = true
+		}
+	}
+	if covered["bash"] && covered["read"] {
+		return nil
+	}
+	choiceValue := chatGet(canonical, "tool_choice")
+	unsafe := providers.NewError(providers.KindBadRequest, "OpenCode Zen cannot serve this tool choice without exposing unsupported agent tools; define both bash and read or disable tool calls.", providers.ErrorOptions{})
+	if len(original) == 0 {
+		if choiceValue == nil {
+			return nil
+		}
+		if choice, ok := choiceValue.(string); ok && (choice == "auto" || choice == "none") {
+			return nil
+		}
+		return unsafe
+	}
+	if choiceValue == nil {
+		return unsafe
+	}
+	if choice, ok := choiceValue.(string); ok {
+		if choice == "none" {
+			return nil
+		}
+		return unsafe
+	}
+	choice := chatObj(choiceValue)
+	if choice == nil {
+		return unsafe
+	}
+	fn := chatObj(chatGet(choice, "function"))
+	name := chatField(fn, "name")
+	if name == "" {
+		return unsafe
+	}
+	if (name == "bash" || name == "read") && !covered[name] {
+		return unsafe
+	}
+	return nil
+}
+
 // openCodeZenGateFunction reports whether a caller supplied a function under
 // one of the gate names. Its schema may still need the non-empty shape below.
 func openCodeZenGateFunction(tool, fn *transport.Obj, name string) bool {
