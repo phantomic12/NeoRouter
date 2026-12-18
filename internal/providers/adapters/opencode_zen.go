@@ -208,6 +208,9 @@ func (a *openAICompatible) chatThroughStream(ctx context.Context, req json.RawMe
 		accumulator.push(object)
 	}
 	if !accumulator.hasAnswer() {
+		if accumulator.finishReason() == "length" {
+			return nil, providers.NewError(providers.KindTruncated, "The model used the whole max_tokens budget before answering.", providers.ErrorOptions{Headers: responseHeaders})
+		}
 		return nil, providers.NewError(providers.KindEmpty, "OpenCode Zen returned an empty response.", providers.ErrorOptions{Headers: responseHeaders})
 	}
 	completion := chatBuildResponse(id, model, accumulator.message(), accumulator.finishReason(), accumulator.usage)

@@ -696,6 +696,25 @@ func TestOpenCodeZenPlainChatUsesTheFreeLaneShape(t *testing.T) {
 	}
 }
 
+func TestOpenCodeZenLengthWithoutAnswerIsTruncated(t *testing.T) {
+	upstream := openAIFake(t, func(w http.ResponseWriter, r *http.Request, call chatCall) bool {
+		if r.URL.Path != "/v1/chat/completions" {
+			return false
+		}
+		chatSSE(w, []string{
+			`{"id":"cmpl-length","object":"chat.completion.chunk","created":1,"model":"big-pickle","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"thinking"},"finish_reason":null}]}`,
+			`{"id":"cmpl-length","object":"chat.completion.chunk","created":1,"model":"big-pickle","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}`,
+		}, true)
+		return true
+	})
+	adapter := newOpenAICompatible(chatDefinition(t, "opencode_zen"), chatDeps{baseURL: upstream.url() + "/v1"}.deps())
+
+	_, err := adapter.Chat(context.Background(), chatRequest(t, `{"messages":[{"role":"user","content":"think"}],"max_tokens":1}`), providers.Call{ModelID: "big-pickle"})
+	if providers.KindOf(err) != providers.KindTruncated {
+		t.Fatalf("kind = %q, want truncated: %v", providers.KindOf(err), err)
+	}
+}
+
 func TestOpenCodeZenKeepsAStableSessionAndCallerTools(t *testing.T) {
 	upstream := openAIFake(t)
 	definition := chatDefinition(t, "opencode_zen")
