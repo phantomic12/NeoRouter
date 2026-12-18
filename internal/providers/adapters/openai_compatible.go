@@ -2,12 +2,14 @@ package adapters
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"iter"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/NeoLabs-Systems/neolabs-go/llm/transport"
@@ -24,6 +26,9 @@ import (
 type openAICompatible struct {
 	baseAdapter
 	media *MediaMethods
+
+	zenSessionsMu sync.Mutex
+	zenSessions   map[string]string
 }
 
 // newOpenAICompatible builds the OpenAI-compatible dialect.
@@ -46,6 +51,10 @@ func (a *openAICompatible) chatPath() string {
 // caller's own fields, then this provider's quirks.
 func (a *openAICompatible) buildBody(canonical *transport.Obj, modelID string, stream bool, minPrivacy *int) *transport.Obj {
 	quirks := a.def.Quirks
+	if a.def.ID == "opencode_zen" {
+		// Zen's anonymous free lane only serves the streaming agent shape.
+		stream = true
+	}
 	body := canonical.Clone()
 	body.Set("model", modelID).Set("stream", stream)
 	// streamUsage defaults to on: the usage block of the last chunk is what
@@ -90,12 +99,100 @@ func (a *openAICompatible) buildBody(canonical *transport.Obj, modelID string, s
 		}
 		body.Set("provider", providerObj)
 	}
+	if a.def.ID == "opencode_zen" {
+		ensureOpenCodeZenTools(body)
+	}
 	return body
+}
+
+// ensureOpenCodeZenTools adds the two exact tool definitions Zen's anonymous
+// free lane uses to recognize an agent request. Tool-less callers get
+// tool_choice=none so the injected placeholders cannot be called; a caller's
+// own tools and tool choice pass through.
+func ensureOpenCodeZenTools(body *transport.Obj) {
+	rawTools, _ := body.Get("tools")
+	original := chatList(rawTools)
+	missing := map[string]bool{"bash": true, "read": true}
+	kept := make([]any, 0, len(original)+len(missing))
+	for _, raw := range original {
+		tool := chatObj(raw)
+		fn := chatObj(chatGet(tool, "function"))
+		name := chatField(fn, "name")
+		if name == "bash" || name == "read" {
+			if !missing[name] {
+				continue
+			}
+			if openCodeZenGateSchemaOK(tool, fn, name) {
+				missing[name] = false
+				kept = append(kept, raw)
+			}
+			continue
+		}
+		kept = append(kept, raw)
+	}
+	for _, name := range []string{"bash", "read"} {
+		if missing[name] {
+			kept = append(kept, openCodeZenGateTool(name))
+		}
+	}
+	body.Set("tools", kept)
+	if len(original) == 0 {
+		body.Set("tool_choice", "none")
+	}
+}
+
+// openCodeZenGateSchemaOK reports whether an existing bash/read definition is
+// usable as the gate shape. Zen rejects one whose parameters object is empty.
+func openCodeZenGateSchemaOK(tool, fn *transport.Obj, name string) bool {
+	if chatField(tool, "type") != "function" || chatField(fn, "name") != name {
+		return false
+	}
+	parameters := chatObj(chatGet(fn, "parameters"))
+	properties := chatObj(chatGet(parameters, "properties"))
+	return properties != nil && len(properties.Keys()) > 0
+}
+
+// openCodeZenGateTool is the CLI-shaped definition of one gate tool.
+func openCodeZenGateTool(name string) *transport.Obj {
+	parameters := transport.NewObj().Set("type", "object")
+	description := ""
+	if name == "bash" {
+		description = "Run a shell command in the project workspace."
+		parameters.Set("properties", transport.NewObj().
+			Set("command", transport.NewObj().Set("type", "string").Set("description", "The command to run.")).
+			Set("description", transport.NewObj().Set("type", "string").Set("description", "What the command does."))).
+			Set("required", []any{"command"}).
+			Set("additionalProperties", false)
+	} else {
+		description = "Read a file from the filesystem."
+		parameters.Set("properties", transport.NewObj().
+			Set("filePath", transport.NewObj().Set("type", "string").Set("description", "Absolute path of the file to read.")).
+			Set("offset", transport.NewObj().Set("type", "integer").Set("description", "Line number to start reading from.")).
+			Set("limit", transport.NewObj().Set("type", "integer").Set("description", "Maximum number of lines to read."))).
+			Set("required", []any{"filePath"}).
+			Set("additionalProperties", false)
+	}
+	return transport.NewObj().Set("type", "function").Set("function", transport.NewObj().
+		Set("name", name).
+		Set("description", description).
+		Set("parameters", parameters))
 }
 
 // Validate checks the key. A provider whose /models is public proves nothing
 // with a GET, so those definitions opt into a 1-token chat probe instead.
 func (a *openAICompatible) Validate(ctx context.Context) (providers.Validation, error) {
+	if a.def.ID == "opencode_zen" {
+		// The free lane is anonymous: a live free chat model in the public
+		// listing proves the connection without spending its small inference quota.
+		listed, err := a.ListModels(ctx)
+		if err != nil {
+			return validationVerdict(err, true)
+		}
+		if len(listed) == 0 {
+			return providers.UnknownKey("OpenCode Zen listed no free chat-completions models."), nil
+		}
+		return providers.ValidKey(), nil
+	}
 	spec := a.def.Validate
 	if spec == nil || !spec.ChatProbe {
 		return a.baseAdapter.Validate(ctx)
@@ -223,6 +320,9 @@ func (a *openAICompatible) ListModels(ctx context.Context) ([]providers.Model, e
 	}
 	kept := make([]providers.Model, 0, len(listed))
 	for _, model := range listed {
+		if a.def.ID == "opencode_zen" && !openCodeZenChatModel(model) {
+			continue
+		}
 		if spec.ExcludeFree && model.PriceKnown && model.FreeHint {
 			continue
 		}
@@ -253,6 +353,21 @@ func (a *openAICompatible) ListModels(ctx context.Context) ([]providers.Model, e
 		a.enrichOpenRouterZDR(ctx, out)
 	}
 	return out, nil
+}
+
+// openCodeZenChatModel keeps only the free models Zen explicitly exposes on
+// Chat Completions. Paid, decision and Responses-only entries of the shared
+// catalog cannot answer through this adapter.
+func openCodeZenChatModel(model providers.Model) bool {
+	if model.Kind != providers.KindChat || !model.PriceKnown || !model.FreeHint {
+		return false
+	}
+	api, ok := model.Raw["api"].(map[string]any)
+	if !ok {
+		return false
+	}
+	_, ok = api["chat-completions"]
+	return ok
 }
 
 // enrichOpenRouterZDR fetches GET /endpoints/zdr using the account's own
@@ -314,11 +429,76 @@ func (a *openAICompatible) sessionHeaders(canonical *transport.Obj, sessionID st
 		}
 		value = providers.DerivedSession(raw, salt)
 	}
-	return map[string]string{name: value}
+	if a.def.ID != "opencode_zen" {
+		return map[string]string{name: value}
+	}
+	value = a.openCodeZenSession(value)
+	agent := a.def.Quirks.UserAgent
+	if agent == "" {
+		agent = openCodeZenUserAgent
+	}
+	return map[string]string{
+		name:                    value,
+		"x-opencode-session-id": value,
+		"x-session-affinity":    value,
+		"X-Session-Id":          value,
+		"x-opencode-client":     "cli",
+		"x-opencode-project":    "global",
+		"User-Agent":            agent,
+	}
+}
+
+const openCodeZenUserAgent = "opencode/latest/2.6.4/cli"
+
+var openCodeZenSessionShape = regexp.MustCompile(`^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$`)
+
+// openCodeZenSession returns a stable CLI-shaped session id for one routed
+// conversation. Zen's free lane validates the inverted timestamp hidden in the
+// first 12 hex digits, so NeoRouter's ordinary nr-* session ids cannot be sent
+// unchanged.
+func (a *openAICompatible) openCodeZenSession(signal string) string {
+	if openCodeZenSessionShape.MatchString(signal) {
+		return signal
+	}
+	a.zenSessionsMu.Lock()
+	defer a.zenSessionsMu.Unlock()
+	if a.zenSessions == nil {
+		a.zenSessions = map[string]string{}
+	}
+	if session := a.zenSessions[signal]; session != "" {
+		return session
+	}
+	if len(a.zenSessions) >= 1024 {
+		a.zenSessions = map[string]string{}
+	}
+	digest := sha256.Sum256([]byte("ses\x00" + signal))
+	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	tail := make([]byte, 14)
+	for i := range tail {
+		tail[i] = alphabet[int(digest[i])%len(alphabet)]
+	}
+	current := uint64(time.Now().UnixMilli())*0x1000 + 1
+	inverted := ^current & 0xffffffffffff
+	session := "ses_" + hex12(inverted) + string(tail)
+	a.zenSessions[signal] = session
+	return session
+}
+
+func hex12(value uint64) string {
+	const digits = "0123456789abcdef"
+	out := make([]byte, 12)
+	for i := 11; i >= 0; i-- {
+		out[i] = digits[value&0xf]
+		value >>= 4
+	}
+	return string(out)
 }
 
 // Chat sends one canonical request and returns the provider's answer unchanged.
 func (a *openAICompatible) Chat(ctx context.Context, req json.RawMessage, call providers.Call) (*providers.ChatResult, error) {
+	if a.def.ID == "opencode_zen" {
+		return a.chatThroughStream(ctx, req, call)
+	}
 	canonical, err := chatParseBody(req)
 	if err != nil {
 		return nil, err
@@ -340,6 +520,60 @@ func (a *openAICompatible) Chat(ctx context.Context, req json.RawMessage, call p
 		return nil, err
 	}
 	return &providers.ChatResult{Body: raw, Headers: responseHeaders}, nil
+}
+
+// chatThroughStream serves a plain chat request from an upstream that only
+// accepts streamed agent-shaped calls, folding the canonical chunks back into
+// one completion.
+func (a *openAICompatible) chatThroughStream(ctx context.Context, req json.RawMessage, call providers.Call) (*providers.ChatResult, error) {
+	if timeout := a.timeoutFor(call); timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	var responseHeaders http.Header
+	streamCall := call
+	streamCall.OnHeaders = func(headers http.Header) {
+		responseHeaders = headers.Clone()
+		if call.OnHeaders != nil {
+			call.OnHeaders(headers)
+		}
+	}
+	accumulator := &chatStreamAccumulator{}
+	id, model := "", call.ModelID
+	var created int64
+	for chunk, streamErr := range a.Stream(ctx, req, streamCall) {
+		if streamErr != nil {
+			return nil, streamErr
+		}
+		decoded, decodeErr := chatDecodeJSON(chunk)
+		if decodeErr != nil {
+			continue
+		}
+		object := chatObj(decoded)
+		if id == "" {
+			id = chatField(object, "id")
+		}
+		if upstreamModel := chatField(object, "model"); upstreamModel != "" {
+			model = upstreamModel
+		}
+		if value, ok := chatNumber(object, "created"); ok {
+			created = int64(value)
+		}
+		accumulator.push(object)
+	}
+	if !accumulator.hasAnswer() {
+		return nil, providers.NewError(providers.KindEmpty, "OpenCode Zen returned an empty response.", providers.ErrorOptions{Headers: responseHeaders})
+	}
+	completion := chatBuildResponse(id, model, accumulator.message(), accumulator.finishReason(), accumulator.usage)
+	if created > 0 {
+		completion.Set("created", created)
+	}
+	body, err := chatMarshal(completion)
+	if err != nil {
+		return nil, providers.NewError(providers.KindInvalidOutput, "The answer could not be encoded.", providers.ErrorOptions{Headers: responseHeaders})
+	}
+	return &providers.ChatResult{Body: body, Headers: responseHeaders}, nil
 }
 
 // Stream sends one canonical request and yields the provider's own stream

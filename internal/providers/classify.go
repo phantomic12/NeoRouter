@@ -33,7 +33,7 @@ var (
 	termsRefusal = regexp.MustCompile(`(?i)terms acceptance|accept the terms|requires? (you to )?accept`)
 	// allowanceUsedUp: the plan's included usage is used up and returns when the
 	// window renews.
-	allowanceUsedUp  = regexp.MustCompile(`(?i)add (usage )?credits or (subscribe|upgrade)|(session|hourly|daily|weekly|monthly) usage limit`)
+	allowanceUsedUp  = regexp.MustCompile(`(?i)add (usage )?credits or (subscribe|upgrade)|(session|hourly|daily|weekly|monthly|free) usage limit`)
 	needsPayment     = regexp.MustCompile(`(?i)(active|valid).{0,40}subscription is required|insufficient (account )?(funds|balance|credits?)`)
 	regionRefusal    = regexp.MustCompile(`(?i)region|country|location|not available in your|not (yet )?available to you|being rolled out|no access to (this )?model`)
 	learnedLimit     = regexp.MustCompile(`(?i)limit[^0-9]{0,20}(\d[\d,]*)`)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -567,5 +568,189 @@ func TestOpenAICompatibleRejectsANonObjectRequest(t *testing.T) {
 	failure := chatStreamFailure(t, adapter.Stream(context.Background(), json.RawMessage(`not json`), providers.Call{ModelID: "m"}))
 	if providers.KindOf(failure) != providers.KindBadRequest {
 		t.Fatalf("kind = %q, want bad_request: %v", providers.KindOf(failure), failure)
+	}
+}
+
+func TestOpenCodeZenListsOnlyFreeChatCompletionsModels(t *testing.T) {
+	upstream := openAIFake(t, func(w http.ResponseWriter, r *http.Request, call chatCall) bool {
+		if r.URL.Path != "/v1/models" {
+			return false
+		}
+		chatJSON(w, http.StatusOK, `{"object":"list","data":[
+			{"id":"big-pickle","name":"Big Pickle","type":"chat","limit":{"context":200000,"output":32000},"cost":{"text":{"input":{"price":0},"output":{"price":0}}},"api":{"chat-completions":{"base_url":"https://opencode.ai/inference/openai/v1"}},"capabilities":{"tools":{"supported":true}}},
+			{"id":"paid-model","type":"chat","cost":{"text":{"input":{"price":1},"output":{"price":2}}},"api":{"chat-completions":{}}},
+			{"id":"responses-free","type":"chat","cost":{"text":{"input":{"price":0},"output":{"price":0}}},"api":{"responses":{}}},
+			{"id":"jev-1.13-free","type":"decision","cost":{"text":{"input":{"price":0},"output":{"price":0}}},"api":{"systemone":{}}},
+			{"id":"mimo-v2.6-flash-free","type":"chat","cost":{"text":{"input":{"price":0},"output":{"price":0}}},"api":{"chat-completions":{}}}
+		]}`)
+		return true
+	})
+	adapter := newOpenAICompatible(chatDefinition(t, "opencode_zen"), chatDeps{baseURL: upstream.url() + "/v1"}.deps())
+
+	models, err := adapter.ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("list models: %v", err)
+	}
+	var ids []string
+	for _, model := range models {
+		ids = append(ids, model.ID)
+		if !model.FreeHint || !model.PriceKnown {
+			t.Errorf("%s is not marked as a known free model: %+v", model.ID, model)
+		}
+	}
+	if strings.Join(ids, ",") != "big-pickle,mimo-v2.6-flash-free" {
+		t.Fatalf("models = %v", ids)
+	}
+	if models[0].ContextWindow == nil || *models[0].ContextWindow != 200000 {
+		t.Errorf("context window = %v", models[0].ContextWindow)
+	}
+}
+
+func TestOpenCodeZenPlainChatUsesTheFreeLaneShape(t *testing.T) {
+	upstream := openAIFake(t)
+	adapter := newOpenAICompatible(chatDefinition(t, "opencode_zen"), chatDeps{baseURL: upstream.url() + "/v1"}.deps())
+
+	result, err := adapter.Chat(context.Background(), chatRequest(t, `{"messages":[{"role":"user","content":"Reply with exactly: ZEN-OK"}],"max_tokens":8}`), providers.Call{ModelID: "big-pickle"})
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	sent := upstream.last(t)
+	if sent.body["stream"] != true {
+		t.Errorf("stream = %v, want true", sent.body["stream"])
+	}
+	if chatPath(t, sent.body, "stream_options", "include_usage") != true {
+		t.Errorf("stream usage was not requested: %v", sent.body)
+	}
+	if sent.body["tool_choice"] != "none" {
+		t.Errorf("tool_choice = %v, want none for a tool-less caller", sent.body["tool_choice"])
+	}
+	tools, _ := sent.body["tools"].([]any)
+	if len(tools) != 2 {
+		t.Fatalf("tools = %v, want bash and read", sent.body["tools"])
+	}
+	for i, name := range []string{"bash", "read"} {
+		tool, _ := tools[i].(map[string]any)
+		fn, _ := tool["function"].(map[string]any)
+		if fn["name"] != name {
+			t.Errorf("tool %d = %v, want %s", i, fn["name"], name)
+		}
+		params, _ := fn["parameters"].(map[string]any)
+		properties, _ := params["properties"].(map[string]any)
+		if len(properties) == 0 {
+			t.Errorf("%s has an empty schema", name)
+		}
+	}
+	if got := sent.headers.Get("Authorization"); got != "Bearer public" {
+		t.Errorf("authorization = %q", got)
+	}
+	if got := sent.headers.Get("User-Agent"); !strings.HasPrefix(got, "opencode/") {
+		t.Errorf("user agent = %q", got)
+	}
+	session := sent.headers.Get("x-opencode-session")
+	if !openCodeZenSessionShape.MatchString(session) {
+		t.Errorf("session = %q, want the canonical ses shape", session)
+	}
+	encoded, err := strconv.ParseUint(session[4:16], 16, 64)
+	if err != nil {
+		t.Fatalf("session timestamp is not hex: %v", err)
+	}
+	decoded := ^encoded & 0xffffffffffff
+	if decoded&0xfff != 1 {
+		t.Errorf("session counter = %d, want 1", decoded&0xfff)
+	}
+	const clockBits = uint64(1 << 36)
+	timestamp := decoded >> 12
+	now := uint64(time.Now().UnixMilli()) & (clockBits - 1)
+	diff := (now - timestamp + clockBits) & (clockBits - 1)
+	if diff > 5000 && clockBits-diff > 5000 {
+		t.Errorf("session timestamp = %d, want the current clock modulo 2^36 ms (now %d)", timestamp, now)
+	}
+	for _, name := range []string{"x-opencode-session-id", "x-session-affinity", "X-Session-Id"} {
+		if got := sent.headers.Get(name); got != session {
+			t.Errorf("%s = %q, want %q", name, got, session)
+		}
+	}
+	if got := sent.headers.Get("x-opencode-client"); got != "cli" {
+		t.Errorf("client header = %q", got)
+	}
+	if got := sent.headers.Get("x-opencode-project"); got != "global" {
+		t.Errorf("project header = %q", got)
+	}
+	if got := sent.headers.Get("x-opencode-request"); got != "" {
+		t.Errorf("legacy request header must not be sent, got %q", got)
+	}
+
+	completion := decodedChatResult(t, result.Body)
+	choices, _ := completion["choices"].([]any)
+	if len(choices) == 0 {
+		t.Fatalf("completion has no choices: %s", result.Body)
+	}
+	choice, _ := choices[0].(map[string]any)
+	message, _ := choice["message"].(map[string]any)
+	if message["content"] != "hi " {
+		t.Errorf("content = %v, want the folded stream", message["content"])
+	}
+	usage, _ := completion["usage"].(map[string]any)
+	if usage["total_tokens"] != float64(18) {
+		t.Errorf("usage = %v", completion["usage"])
+	}
+}
+
+func TestOpenCodeZenKeepsAStableSessionAndCallerTools(t *testing.T) {
+	upstream := openAIFake(t)
+	adapter := newOpenAICompatible(chatDefinition(t, "opencode_zen"), chatDeps{baseURL: upstream.url() + "/v1"}.deps())
+	callerTool := `{"type":"function","function":{"name":"lookup","description":"Look something up.","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}}`
+	body := `{"messages":[{"role":"user","content":"hi"}],"tools":[` + callerTool + `],"tool_choice":"auto"}`
+	request := chatRequest(t, body)
+
+	for i := 0; i < 2; i++ {
+		if _, err := adapter.Chat(context.Background(), request, providers.Call{ModelID: "big-pickle"}); err != nil {
+			t.Fatalf("chat %d: %v", i, err)
+		}
+	}
+	calls := upstream.all()
+	if len(calls) != 2 {
+		t.Fatalf("calls = %d", len(calls))
+	}
+	first := calls[0].headers.Get("x-opencode-session")
+	if first == "" || calls[1].headers.Get("x-opencode-session") != first {
+		t.Errorf("session changed across one conversation: %q then %q", first, calls[1].headers.Get("x-opencode-session"))
+	}
+	sent := calls[0]
+	if sent.body["tool_choice"] != "auto" {
+		t.Errorf("tool_choice = %v, want the caller's choice", sent.body["tool_choice"])
+	}
+	tools, _ := sent.body["tools"].([]any)
+	if len(tools) != 3 {
+		t.Fatalf("tools = %v, want caller tool plus the two gate tools", sent.body["tools"])
+	}
+	firstTool, _ := tools[0].(map[string]any)
+	firstFn, _ := firstTool["function"].(map[string]any)
+	if firstFn["name"] != "lookup" {
+		t.Errorf("first tool = %v, want the caller's tool preserved first", firstFn["name"])
+	}
+}
+
+func TestOpenCodeZenValidateUsesTheFreeCatalogWithoutAProbe(t *testing.T) {
+	upstream := openAIFake(t, func(w http.ResponseWriter, r *http.Request, call chatCall) bool {
+		if r.URL.Path != "/v1/models" {
+			return false
+		}
+		chatJSON(w, http.StatusOK, `{"data":[{"id":"big-pickle","type":"chat","cost":{"text":{"input":{"price":0},"output":{"price":0}}},"api":{"chat-completions":{}}}]}`)
+		return true
+	})
+	adapter := newOpenAICompatible(chatDefinition(t, "opencode_zen"), chatDeps{baseURL: upstream.url() + "/v1"}.deps())
+
+	validation, err := adapter.Validate(context.Background())
+	if err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if validation.Status != providers.ValidationHealthy {
+		t.Fatalf("validation = %+v", validation)
+	}
+	for _, call := range upstream.all() {
+		if call.path == "/v1/chat/completions" {
+			t.Fatal("validation spent inference quota on a chat probe")
+		}
 	}
 }

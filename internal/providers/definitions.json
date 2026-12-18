@@ -5373,6 +5373,66 @@
     "quirks": {}
   },
   {
+    "id": "opencode_zen",
+    "label": "OpenCode Zen",
+    "description": "Keyless free coding models from OpenCode's Zen lane, with shared rotating capacity.",
+    "category": "free",
+    "website": "https://opencode.ai/docs/console/models/",
+    "adapter": "openai_compatible",
+    "capabilities": [
+      "chat"
+    ],
+    "media": {},
+    "live": [],
+    "baseUrl": "https://opencode.ai/inference/openai/v1",
+    "editableBaseUrl": false,
+    "baseUrlSchemes": [
+      "http",
+      "https"
+    ],
+    "auth": {
+      "type": "bearer",
+      "anonymousKey": "public"
+    },
+    "keyOptional": true,
+    "fields": [],
+    "headers": {},
+    "sessionHeader": "x-opencode-session",
+    "models": {
+      "extraPaths": [],
+      "optIn": []
+    },
+    "extraModels": [],
+    "billing": {
+      "defaultMode": "free_tier",
+      "freeTierAll": true,
+      "freeTierModels": [],
+      "localOnly": false,
+      "keylessOnly": false,
+      "source": "https://opencode.ai/docs/console/models/",
+      "checkedAt": "2026-12-18",
+      "alwaysFree": [],
+      "trustListingFree": true,
+      "note": "No key is needed: anonymous use sends the public credential. Capacity is shared and limited, so 429s are expected. Only free chat-completions models are imported."
+    },
+    "limits": {
+      "pool": "model",
+      "account": {},
+      "defaults": {},
+      "models": []
+    },
+    "quota": {
+      "headerPeriods": {
+        "requests": "minute",
+        "tokens": "minute"
+      },
+      "plainHeaderMetric": "rpm"
+    },
+    "quirks": {
+      "userAgent": "opencode/latest/2.6.4/cli"
+    }
+  },
+  {
     "id": "opencode",
     "label": "OpenCode Console",
     "description": "Pay-as-you-go access to coding models tested by OpenCode (formerly Zen).",

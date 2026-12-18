@@ -12373,6 +12373,40 @@
       }
     },
     {
+      "id": "opencode_zen",
+      "expect": {
+        "id": "opencode_zen",
+        "label": "OpenCode Zen",
+        "description": "Keyless free coding models from OpenCode's Zen lane, with shared rotating capacity.",
+        "category": "free",
+        "website": "https://opencode.ai/docs/console/models/",
+        "keyUrl": null,
+        "capabilities": [
+          "chat"
+        ],
+        "baseUrl": "https://opencode.ai/inference/openai/v1",
+        "editableBaseUrl": false,
+        "keyOptional": true,
+        "fields": [],
+        "connect": null,
+        "billing": {
+          "defaultMode": "free_tier",
+          "freeTierAvailable": true,
+          "freeTierPartial": false,
+          "verified": false,
+          "hasAlwaysFreeModels": false,
+          "note": "No key is needed: anonymous use sends the public credential. Capacity is shared and limited, so 429s are expected. Only free chat-completions models are imported.",
+          "source": "https://opencode.ai/docs/console/models/",
+          "checkedAt": "2026-12-18",
+          "flatRate": null,
+          "slotWaitMs": 45000,
+          "slotMaxWaitMs": 300000,
+          "planAvailable": false,
+          "planNote": null
+        }
+      }
+    },
+    {
       "id": "opencode",
       "expect": {
         "id": "opencode",
