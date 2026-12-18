@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/NeoLabs-Systems/neolabs-go/llm/transport"
@@ -25,9 +24,6 @@ import (
 type openAICompatible struct {
 	baseAdapter
 	media *MediaMethods
-
-	zenSessionsMu sync.Mutex
-	zenSessions   map[string]string
 }
 
 // newOpenAICompatible builds the OpenAI-compatible dialect.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/NeoLabs-Systems/neolabs-go/llm/transport"
@@ -108,6 +109,17 @@ const openCodeZenUserAgent = "opencode/latest/2.6.4/cli"
 
 var openCodeZenSessionShape = regexp.MustCompile(`^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$`)
 
+const openCodeZenSessionMemoLimit = 1024
+
+// Zen session ids carry their creation clock, so they cannot be derived again
+// on every turn. Adapters are rebuilt for gateway attempts, making this small
+// process-local memo the narrowest place that survives across a conversation.
+var openCodeZenSessions = struct {
+	sync.Mutex
+	entries map[string]string
+	order   []string
+}{entries: map[string]string{}}
+
 // openCodeZenSession returns a stable CLI-shaped session id for one routed
 // conversation. Zen's free lane validates the inverted timestamp hidden in the
 // first 12 hex digits, so NeoRouter's ordinary nr-* session ids cannot be sent
@@ -116,18 +128,17 @@ func (a *openAICompatible) openCodeZenSession(signal string) string {
 	if openCodeZenSessionShape.MatchString(signal) {
 		return signal
 	}
-	a.zenSessionsMu.Lock()
-	defer a.zenSessionsMu.Unlock()
-	if a.zenSessions == nil {
-		a.zenSessions = map[string]string{}
+	account := a.account.ID
+	if account == "" {
+		account = a.baseURL
 	}
-	if session := a.zenSessions[signal]; session != "" {
+	key := account + "\x00" + signal
+	openCodeZenSessions.Lock()
+	defer openCodeZenSessions.Unlock()
+	if session := openCodeZenSessions.entries[key]; session != "" {
 		return session
 	}
-	if len(a.zenSessions) >= 1024 {
-		a.zenSessions = map[string]string{}
-	}
-	digest := sha256.Sum256([]byte("ses\x00" + signal))
+	digest := sha256.Sum256([]byte("ses\x00" + key))
 	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 	tail := make([]byte, 14)
 	for i := range tail {
@@ -136,7 +147,13 @@ func (a *openAICompatible) openCodeZenSession(signal string) string {
 	current := uint64(time.Now().UnixMilli())*0x1000 + 1
 	inverted := ^current & 0xffffffffffff
 	session := "ses_" + hex12(inverted) + string(tail)
-	a.zenSessions[signal] = session
+	if len(openCodeZenSessions.entries) >= openCodeZenSessionMemoLimit && len(openCodeZenSessions.order) > 0 {
+		oldest := openCodeZenSessions.order[0]
+		openCodeZenSessions.order = openCodeZenSessions.order[1:]
+		delete(openCodeZenSessions.entries, oldest)
+	}
+	openCodeZenSessions.entries[key] = session
+	openCodeZenSessions.order = append(openCodeZenSessions.order, key)
 	return session
 }
 

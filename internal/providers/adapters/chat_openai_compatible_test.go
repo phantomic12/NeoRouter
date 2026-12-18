@@ -698,12 +698,15 @@ func TestOpenCodeZenPlainChatUsesTheFreeLaneShape(t *testing.T) {
 
 func TestOpenCodeZenKeepsAStableSessionAndCallerTools(t *testing.T) {
 	upstream := openAIFake(t)
-	adapter := newOpenAICompatible(chatDefinition(t, "opencode_zen"), chatDeps{baseURL: upstream.url() + "/v1"}.deps())
+	definition := chatDefinition(t, "opencode_zen")
 	callerTool := `{"type":"function","function":{"name":"lookup","description":"Look something up.","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}}`
 	body := `{"messages":[{"role":"user","content":"hi"}],"tools":[` + callerTool + `],"tool_choice":"auto"}`
 	request := chatRequest(t, body)
 
 	for i := 0; i < 2; i++ {
+		// Gateway attempts build a fresh adapter; the conversation still has to
+		// keep one upstream Zen session.
+		adapter := newOpenAICompatible(definition, chatDeps{baseURL: upstream.url() + "/v1"}.deps())
 		if _, err := adapter.Chat(context.Background(), request, providers.Call{ModelID: "big-pickle"}); err != nil {
 			t.Fatalf("chat %d: %v", i, err)
 		}
