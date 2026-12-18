@@ -47,6 +47,9 @@ type Failure struct {
 	NeedsAction bool
 	Learned     *LearnedLimit
 	Headers     http.Header
+	// RequestSpecific means the refusal follows from this request's own options,
+	// so it says nothing about the model's general health.
+	RequestSpecific bool
 }
 
 // Policy is how a kind of error changes what the router believes about a model.

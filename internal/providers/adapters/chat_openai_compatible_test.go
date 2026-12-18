@@ -742,6 +742,9 @@ func TestOpenCodeZenRejectsUnsafeRequiredToolChoice(t *testing.T) {
 	if providers.KindOf(err) != providers.KindBadRequest {
 		t.Fatalf("kind = %q, want bad_request: %v", providers.KindOf(err), err)
 	}
+	if classified := providers.AsProviderError(err); classified == nil || !classified.RequestSpecific {
+		t.Fatalf("request-specific = %v, want the caller's tool choice not to count against the model", classified)
+	}
 	if calls := upstream.all(); len(calls) != 0 {
 		t.Fatalf("unsafe tool choice reached upstream: %+v", calls)
 	}

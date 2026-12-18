@@ -77,7 +77,7 @@ func openCodeZenToolChoiceError(canonical *transport.Obj) error {
 		return nil
 	}
 	choiceValue := chatGet(canonical, "tool_choice")
-	unsafe := providers.NewError(providers.KindBadRequest, "OpenCode Zen cannot serve this tool choice without exposing unsupported agent tools; define both bash and read or disable tool calls.", providers.ErrorOptions{})
+	unsafe := providers.NewError(providers.KindBadRequest, "OpenCode Zen cannot serve this tool choice without exposing unsupported agent tools; define both bash and read or disable tool calls.", providers.ErrorOptions{RequestSpecific: true})
 	if len(original) == 0 {
 		if choiceValue == nil {
 			return nil
