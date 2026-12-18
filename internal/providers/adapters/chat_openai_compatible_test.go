@@ -696,6 +696,44 @@ func TestOpenCodeZenPlainChatUsesTheFreeLaneShape(t *testing.T) {
 	}
 }
 
+func TestOpenCodeZenPreservesParameterlessGateTools(t *testing.T) {
+	upstream := openAIFake(t)
+	adapter := newOpenAICompatible(chatDefinition(t, "opencode_zen"), chatDeps{baseURL: upstream.url() + "/v1"}.deps())
+	body := `{"messages":[{"role":"user","content":"hi"}],"tools":[
+		{"type":"function","function":{"name":"bash","description":"client bash","parameters":{"type":"object","properties":{},"additionalProperties":false}}},
+		{"type":"function","function":{"name":"read","description":"client read","parameters":{"type":"object"}}}
+	],"tool_choice":{"type":"function","function":{"name":"bash"}}}`
+
+	if _, err := adapter.Chat(context.Background(), chatRequest(t, body), providers.Call{ModelID: "big-pickle"}); err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	sent := upstream.last(t)
+	tools, _ := sent.body["tools"].([]any)
+	if len(tools) != 2 {
+		t.Fatalf("tools = %v, want only the caller's two gate-named tools", sent.body["tools"])
+	}
+	for i, name := range []string{"bash", "read"} {
+		tool, _ := tools[i].(map[string]any)
+		fn, _ := tool["function"].(map[string]any)
+		if fn["name"] != name || fn["description"] != "client "+name {
+			t.Errorf("tool %d was replaced: %v", i, fn)
+		}
+		parameters, _ := fn["parameters"].(map[string]any)
+		properties, _ := parameters["properties"].(map[string]any)
+		if len(properties) != 1 || properties["_neorouter_gate"] == nil {
+			t.Errorf("%s schema = %v, want only the optional compatibility property", name, parameters)
+		}
+		if required, _ := parameters["required"].([]any); len(required) != 0 {
+			t.Errorf("%s became argument-requiring: %v", name, required)
+		}
+	}
+	choice, _ := sent.body["tool_choice"].(map[string]any)
+	choiceFn, _ := choice["function"].(map[string]any)
+	if choiceFn["name"] != "bash" {
+		t.Errorf("tool_choice = %v, want the caller's named bash choice", sent.body["tool_choice"])
+	}
+}
+
 func TestOpenCodeZenLengthWithoutAnswerIsTruncated(t *testing.T) {
 	upstream := openAIFake(t, func(w http.ResponseWriter, r *http.Request, call chatCall) bool {
 		if r.URL.Path != "/v1/chat/completions" {

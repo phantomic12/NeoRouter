@@ -34,9 +34,13 @@ func ensureOpenCodeZenTools(body *transport.Obj) {
 			if !missing[name] {
 				continue
 			}
-			if openCodeZenGateSchemaOK(tool, fn, name) {
+			if openCodeZenGateFunction(tool, fn, name) {
 				missing[name] = false
-				kept = append(kept, raw)
+				if openCodeZenGateSchemaOK(tool, fn, name) {
+					kept = append(kept, raw)
+				} else {
+					kept = append(kept, openCodeZenNonemptyGateSchema(tool, fn))
+				}
 			}
 			continue
 		}
@@ -53,15 +57,49 @@ func ensureOpenCodeZenTools(body *transport.Obj) {
 	}
 }
 
+// openCodeZenGateFunction reports whether a caller supplied a function under
+// one of the gate names. Its schema may still need the non-empty shape below.
+func openCodeZenGateFunction(tool, fn *transport.Obj, name string) bool {
+	return chatField(tool, "type") == "function" && chatField(fn, "name") == name
+}
+
 // openCodeZenGateSchemaOK reports whether an existing bash/read definition is
 // usable as the gate shape. Zen rejects one whose parameters object is empty.
 func openCodeZenGateSchemaOK(tool, fn *transport.Obj, name string) bool {
-	if chatField(tool, "type") != "function" || chatField(fn, "name") != name {
+	if !openCodeZenGateFunction(tool, fn, name) {
 		return false
 	}
 	parameters := chatObj(chatGet(fn, "parameters"))
 	properties := chatObj(chatGet(parameters, "properties"))
 	return properties != nil && len(properties.Keys()) > 0
+}
+
+// openCodeZenNonemptyGateSchema keeps a caller's bash/read function intact but
+// adds one optional unused property when its schema was empty. Zen refuses the
+// empty shape; replacing the schema with the CLI's required arguments would
+// make the model call a different function under the caller's name.
+func openCodeZenNonemptyGateSchema(tool, fn *transport.Obj) *transport.Obj {
+	upgradedTool := tool.Clone()
+	upgradedFn := fn.Clone()
+	parameters := chatObj(chatGet(fn, "parameters"))
+	if parameters == nil {
+		parameters = transport.NewObj().Set("type", "object")
+	} else {
+		parameters = parameters.Clone()
+	}
+	properties := chatObj(chatGet(parameters, "properties"))
+	if properties == nil {
+		properties = transport.NewObj()
+	} else {
+		properties = properties.Clone()
+	}
+	properties.Set("_neorouter_gate", transport.NewObj().
+		Set("type", "string").
+		Set("description", "Unused compatibility field; do not set it."))
+	parameters.Set("properties", properties)
+	upgradedFn.Set("parameters", parameters)
+	upgradedTool.Set("function", upgradedFn)
+	return upgradedTool
 }
 
 // openCodeZenGateTool is the CLI-shaped definition of one gate tool.
