@@ -111,7 +111,7 @@ func (a *openAICompatible) Validate(ctx context.Context) (providers.Validation, 
 			return validationVerdict(err, true)
 		}
 		if len(listed) == 0 {
-			return providers.UnknownKey("OpenCode Zen listed no free chat-completions models."), nil
+			return providers.UnknownKey("OpenCode Zen listed no free chat models."), nil
 		}
 		return providers.ValidKey(), nil
 	}
@@ -242,8 +242,11 @@ func (a *openAICompatible) ListModels(ctx context.Context) ([]providers.Model, e
 	}
 	kept := make([]providers.Model, 0, len(listed))
 	for _, model := range listed {
-		if a.def.ID == "opencode_zen" && !openCodeZenChatModel(model) {
-			continue
+		if a.def.ID == "opencode_zen" {
+			rememberOpenCodeZenAPIFamily(a.baseURL, model)
+			if !openCodeZenChatModel(model) {
+				continue
+			}
 		}
 		if spec.ExcludeFree && model.PriceKnown && model.FreeHint {
 			continue
@@ -397,6 +400,19 @@ func (a *openAICompatible) Stream(ctx context.Context, req json.RawMessage, call
 			return
 		}
 		if a.def.ID == "opencode_zen" {
+			family, familyErr := a.openCodeZenAPIFamily(ctx, call.ModelID)
+			if familyErr != nil {
+				yield(nil, familyErr)
+				return
+			}
+			if family == "responses" {
+				for chunk, streamErr := range a.streamOpenCodeZenResponses(ctx, canonical, call) {
+					if !yield(chunk, streamErr) {
+						return
+					}
+				}
+				return
+			}
 			if shapeErr := openCodeZenToolChoiceError(canonical); shapeErr != nil {
 				yield(nil, shapeErr)
 				return

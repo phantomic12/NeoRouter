@@ -12395,7 +12395,7 @@
           "freeTierPartial": false,
           "verified": false,
           "hasAlwaysFreeModels": false,
-          "note": "No key is needed: anonymous use sends the public credential. Capacity is shared and limited, so 429s are expected. Only free chat-completions models are imported.",
+          "note": "No key is needed: anonymous use sends the public credential. Capacity is shared and limited, so 429s are expected. Only free chat models on the Chat Completions or Responses APIs are imported.",
           "source": "https://opencode.ai/docs/console/models/",
           "checkedAt": "2026-12-18",
           "flatRate": null,

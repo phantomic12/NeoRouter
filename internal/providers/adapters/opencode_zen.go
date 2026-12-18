@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"iter"
 	"net/http"
 	"regexp"
 	"sync"
@@ -182,19 +183,30 @@ func openCodeZenGateTool(name string) *transport.Obj {
 		Set("parameters", parameters))
 }
 
-// openCodeZenChatModel keeps only the free models Zen explicitly exposes on
-// Chat Completions. Paid, decision and Responses-only entries of the shared
-// catalog cannot answer through this adapter.
+// openCodeZenChatModel keeps the free text models whose catalog entry names an
+// API family this adapter speaks. Paid, decision and media entries of the
+// shared catalog cannot answer through it.
 func openCodeZenChatModel(model providers.Model) bool {
 	if model.Kind != providers.KindChat || !model.PriceKnown || !model.FreeHint {
 		return false
 	}
+	return openCodeZenListedAPIFamily(model) != ""
+}
+
+// openCodeZenListedAPIFamily reads the one upstream API family Zen's catalog
+// declares for a model.
+func openCodeZenListedAPIFamily(model providers.Model) string {
 	api, ok := model.Raw["api"].(map[string]any)
 	if !ok {
-		return false
+		return ""
 	}
-	_, ok = api["chat-completions"]
-	return ok
+	if _, ok := api["chat-completions"]; ok {
+		return "chat-completions"
+	}
+	if _, ok := api["responses"]; ok {
+		return "responses"
+	}
+	return ""
 }
 
 const openCodeZenUserAgent = "opencode/latest/2.6.4/cli"
@@ -202,6 +214,61 @@ const openCodeZenUserAgent = "opencode/latest/2.6.4/cli"
 var openCodeZenSessionShape = regexp.MustCompile(`^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$`)
 
 const openCodeZenSessionMemoLimit = 1024
+
+const openCodeZenAPICacheTTL = 15 * time.Minute
+
+type openCodeZenAPIEntry struct {
+	family string
+	at     time.Time
+}
+
+// Zen serves every text model through exactly one API family. Adapters are
+// rebuilt per attempt, so the catalog metadata read during model sync is kept
+// process-locally by upstream base URL.
+var openCodeZenAPIs = struct {
+	sync.Mutex
+	entries map[string]map[string]openCodeZenAPIEntry
+}{entries: map[string]map[string]openCodeZenAPIEntry{}}
+
+func rememberOpenCodeZenAPIFamily(baseURL string, model providers.Model) {
+	family := openCodeZenListedAPIFamily(model)
+	if family == "" || model.ID == "" {
+		return
+	}
+	openCodeZenAPIs.Lock()
+	defer openCodeZenAPIs.Unlock()
+	if openCodeZenAPIs.entries[baseURL] == nil {
+		openCodeZenAPIs.entries[baseURL] = map[string]openCodeZenAPIEntry{}
+	}
+	openCodeZenAPIs.entries[baseURL][model.ID] = openCodeZenAPIEntry{family: family, at: time.Now()}
+}
+
+func cachedOpenCodeZenAPIFamily(baseURL, modelID string) string {
+	openCodeZenAPIs.Lock()
+	defer openCodeZenAPIs.Unlock()
+	entry := openCodeZenAPIs.entries[baseURL][modelID]
+	if entry.family == "" || time.Since(entry.at) > openCodeZenAPICacheTTL {
+		return ""
+	}
+	return entry.family
+}
+
+// openCodeZenAPIFamily resolves the endpoint family for one model, refreshing
+// the public catalog once when a cold process has not synced it yet.
+func (a *openAICompatible) openCodeZenAPIFamily(ctx context.Context, modelID string) (string, error) {
+	if family := cachedOpenCodeZenAPIFamily(a.baseURL, modelID); family != "" {
+		return family, nil
+	}
+	if _, err := a.ListModels(ctx); err != nil {
+		return "", err
+	}
+	if family := cachedOpenCodeZenAPIFamily(a.baseURL, modelID); family != "" {
+		return family, nil
+	}
+	// A manually added model predates the catalog metadata; Chat Completions is
+	// the compatible endpoint OpenCode documents for most open models.
+	return "chat-completions", nil
+}
 
 // Zen session ids carry their creation clock, so they cannot be derived again
 // on every turn. Adapters are rebuilt for gateway attempts, making this small
@@ -257,6 +324,156 @@ func hex12(value uint64) string {
 		value >>= 4
 	}
 	return string(out)
+}
+
+// openCodeZenResponsesBody renders the canonical chat request in the Responses
+// shape Zen declares for models such as muse-ember. The anonymous lane is
+// stateless and streamed, so the input items carry the whole conversation.
+func openCodeZenResponsesBody(canonical *transport.Obj, modelID string) *transport.Obj {
+	shaped := canonical.Clone()
+	ensureOpenCodeZenTools(shaped)
+	body := transport.NewObj().
+		Set("model", modelID).
+		Set("input", codexInput(chatMessages(shaped))).
+		Set("store", false).
+		Set("stream", true)
+	if value, ok := chatNumber(shaped, "max_completion_tokens"); ok {
+		body.Set("max_output_tokens", value)
+	} else if value, ok := chatNumber(shaped, "max_tokens"); ok {
+		body.Set("max_output_tokens", value)
+	}
+	for _, field := range []string{"temperature", "top_p", "metadata", "prompt_cache_key", "parallel_tool_calls"} {
+		if value, present := shaped.Get(field); present {
+			body.Set(field, value)
+		}
+	}
+	if effort := chatField(shaped, "reasoning_effort"); effort != "" && effort != "off" && effort != "none" {
+		body.Set("reasoning", transport.NewObj().Set("effort", effort))
+	}
+	if format := openCodeZenResponsesTextFormat(chatGet(shaped, "response_format")); format != nil {
+		body.Set("text", transport.NewObj().Set("format", format))
+	}
+	tools := make([]any, 0, len(chatList(chatGet(shaped, "tools"))))
+	for _, raw := range chatList(chatGet(shaped, "tools")) {
+		if tool := openCodeZenResponsesTool(raw); tool != nil {
+			tools = append(tools, tool)
+		}
+	}
+	body.Set("tools", tools)
+	// Zen's Responses free lane accepts only auto. Unlike Chat Completions it
+	// offers no way to disable the two gate tools the lane requires.
+	body.Set("tool_choice", "auto")
+	return body
+}
+
+// openCodeZenResponsesTextFormat is a Chat Completions response_format as a
+// Responses text.format object.
+func openCodeZenResponsesTextFormat(value any) *transport.Obj {
+	format := chatObj(value)
+	if format == nil {
+		return nil
+	}
+	switch chatField(format, "type") {
+	case "json_object":
+		return transport.NewObj().Set("type", "json_object")
+	case "json_schema":
+		schema := chatObj(chatGet(format, "json_schema"))
+		if schema == nil {
+			return nil
+		}
+		out := transport.NewObj().Set("type", "json_schema")
+		for _, field := range []string{"name", "description", "schema", "strict"} {
+			if value, present := schema.Get(field); present {
+				out.Set(field, value)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// openCodeZenResponsesTool is one canonical nested function tool as the flat
+// Responses function shape.
+func openCodeZenResponsesTool(raw any) *transport.Obj {
+	fn := chatObj(chatGet(chatObj(raw), "function"))
+	if fn == nil {
+		return nil
+	}
+	parameters := chatGet(fn, "parameters")
+	if parameters == nil {
+		parameters = transport.NewObj().Set("type", "object").Set("properties", transport.NewObj())
+	}
+	return transport.NewObj().
+		Set("type", "function").
+		Set("name", chatField(fn, "name")).
+		Set("description", chatDescription(fn)).
+		Set("parameters", parameters)
+}
+
+// openCodeZenResponsesToolChoiceError rejects choices Zen's Responses lane
+// would otherwise silently replace with auto.
+func openCodeZenResponsesToolChoiceError(canonical *transport.Obj) error {
+	choiceValue := chatGet(canonical, "tool_choice")
+	if choiceValue == nil {
+		return nil
+	}
+	if choice, ok := choiceValue.(string); ok && choice == "auto" {
+		return nil
+	}
+	return providers.NewError(providers.KindBadRequest, "OpenCode Zen Responses models accept only automatic tool choice.", providers.ErrorOptions{RequestSpecific: true})
+}
+
+// openCodeZenResponsesFailure classifies an error event of Zen's Responses
+// stream.
+func openCodeZenResponsesFailure(event *transport.Obj) error {
+	errObject := chatObj(chatGet(chatObj(chatGet(event, "response")), "error"))
+	if errObject == nil {
+		errObject = chatObj(chatGet(event, "error"))
+	}
+	if errObject == nil {
+		errObject = event
+	}
+	message := chatField(errObject, "message")
+	if message == "" {
+		message = "OpenCode Zen reported an error."
+	}
+	identity := chatField(errObject, "type") + " " + chatField(errObject, "code") + " " + message
+	status := 502
+	if codexRateWords.MatchString(identity) {
+		status = 429
+	}
+	body := transport.NewObj().Set("error", transport.NewObj().Set("message", message))
+	return chatClassifyOrdered(status, body)
+}
+
+// streamOpenCodeZenResponses sends one canonical request to Zen's Responses
+// endpoint and yields canonical chat chunks.
+func (a *openAICompatible) streamOpenCodeZenResponses(ctx context.Context, canonical *transport.Obj, call providers.Call) iter.Seq2[json.RawMessage, error] {
+	return func(yield func(json.RawMessage, error) bool) {
+		if shapeErr := openCodeZenResponsesToolChoiceError(canonical); shapeErr != nil {
+			yield(nil, shapeErr)
+			return
+		}
+		headers := a.headers(chatMerge(map[string]string{"Accept": "text/event-stream"}, a.sessionHeaders(canonical, call.SessionID)))
+		response, callErr := a.requestStream(ctx, "/responses", providers.Request{
+			Method:  http.MethodPost,
+			Headers: httpHeaders(headers),
+			JSON:    openCodeZenResponsesBody(canonical, call.ModelID),
+		})
+		if callErr != nil {
+			yield(nil, callErr)
+			return
+		}
+		defer response.Body.Close()
+		if call.OnHeaders != nil {
+			call.OnHeaders(response.Header)
+		}
+		for chunk, streamErr := range responsesChunks(response.Body, call.ModelID, openCodeZenResponsesFailure) {
+			if !yield(chunk, streamErr) {
+				return
+			}
+		}
+	}
 }
 
 // chatThroughStream serves a plain chat request from an upstream that only

@@ -571,7 +571,7 @@ func TestOpenAICompatibleRejectsANonObjectRequest(t *testing.T) {
 	}
 }
 
-func TestOpenCodeZenListsOnlyFreeChatCompletionsModels(t *testing.T) {
+func TestOpenCodeZenListsOnlyFreeChatModelsOnSupportedAPIs(t *testing.T) {
 	upstream := openAIFake(t, func(w http.ResponseWriter, r *http.Request, call chatCall) bool {
 		if r.URL.Path != "/v1/models" {
 			return false
@@ -598,7 +598,7 @@ func TestOpenCodeZenListsOnlyFreeChatCompletionsModels(t *testing.T) {
 			t.Errorf("%s is not marked as a known free model: %+v", model.ID, model)
 		}
 	}
-	if strings.Join(ids, ",") != "big-pickle,mimo-v2.6-flash-free" {
+	if strings.Join(ids, ",") != "big-pickle,responses-free,mimo-v2.6-flash-free" {
 		t.Fatalf("models = %v", ids)
 	}
 	if models[0].ContextWindow == nil || *models[0].ContextWindow != 200000 {
@@ -696,6 +696,124 @@ func TestOpenCodeZenPlainChatUsesTheFreeLaneShape(t *testing.T) {
 	}
 }
 
+func TestOpenCodeZenResponsesModelUsesTheResponsesEndpoint(t *testing.T) {
+	upstream := openAIFake(t, func(w http.ResponseWriter, r *http.Request, call chatCall) bool {
+		switch r.URL.Path {
+		case "/v1/models":
+			chatJSON(w, http.StatusOK, `{"data":[{"id":"muse-ember-1.1-free","type":"chat","cost":{"text":{"input":{"price":0},"output":{"price":0}}},"api":{"responses":{"base_url":"https://opencode.ai/inference/openai/v1"}}}]}`)
+			return true
+		case "/v1/responses":
+			chatSSE(w, []string{
+				`{"type":"response.output_text.delta","delta":"hi "}`,
+				`{"type":"response.completed","response":{"usage":{"input_tokens":12,"output_tokens":6,"total_tokens":18}}}`,
+			}, true)
+			return true
+		}
+		return false
+	})
+	definition := chatDefinition(t, "opencode_zen")
+	deps := chatDeps{baseURL: upstream.url() + "/v1"}.deps()
+	if _, err := newOpenAICompatible(definition, deps).ListModels(context.Background()); err != nil {
+		t.Fatalf("list models: %v", err)
+	}
+	adapter := newOpenAICompatible(definition, deps)
+
+	result, err := adapter.Chat(context.Background(), chatRequest(t, `{"messages":[{"role":"system","content":"be brief"},{"role":"user","content":"Reply with exactly: ZEN-OK"}],"max_tokens":8,"temperature":0.2,"reasoning_effort":"low","response_format":{"type":"json_object"}}`), providers.Call{ModelID: "muse-ember-1.1-free"})
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	var sent chatCall
+	for _, call := range upstream.all() {
+		if call.method == http.MethodPost {
+			sent = call
+		}
+	}
+	if sent.path != "/v1/responses" {
+		t.Fatalf("path = %q, want /v1/responses", sent.path)
+	}
+	if sent.body["stream"] != true || sent.body["store"] != false {
+		t.Errorf("stream/store = %v/%v", sent.body["stream"], sent.body["store"])
+	}
+	if _, present := sent.body["messages"]; present {
+		t.Errorf("chat messages leaked into the Responses body: %v", sent.body)
+	}
+	if sent.body["max_output_tokens"] != float64(8) {
+		t.Errorf("max_output_tokens = %v", sent.body["max_output_tokens"])
+	}
+	input, _ := sent.body["input"].([]any)
+	if len(input) != 2 {
+		t.Fatalf("input = %v, want system and user items", sent.body["input"])
+	}
+	first, _ := input[0].(map[string]any)
+	if first["role"] != "developer" {
+		t.Errorf("system role became %v", first["role"])
+	}
+	if chatPath(t, sent.body, "reasoning", "effort") != "low" {
+		t.Errorf("reasoning = %v", sent.body["reasoning"])
+	}
+	if chatPath(t, sent.body, "text", "format", "type") != "json_object" {
+		t.Errorf("text format = %v", sent.body["text"])
+	}
+	if sent.body["tool_choice"] != "auto" {
+		t.Errorf("tool_choice = %v, want auto on the Responses lane", sent.body["tool_choice"])
+	}
+	tools, _ := sent.body["tools"].([]any)
+	if len(tools) != 2 {
+		t.Fatalf("tools = %v, want bash and read", sent.body["tools"])
+	}
+	for i, name := range []string{"bash", "read"} {
+		tool, _ := tools[i].(map[string]any)
+		if tool["name"] != name {
+			t.Errorf("tool %d = %v, want flat %s", i, tool, name)
+		}
+		if _, nested := tool["function"]; nested {
+			t.Errorf("Responses tool stayed nested: %v", tool)
+		}
+	}
+	if session := sent.headers.Get("x-opencode-session"); !openCodeZenSessionShape.MatchString(session) {
+		t.Errorf("session = %q, want the canonical ses shape", session)
+	}
+
+	completion := decodedChatResult(t, result.Body)
+	choices, _ := completion["choices"].([]any)
+	choice, _ := choices[0].(map[string]any)
+	message, _ := choice["message"].(map[string]any)
+	if message["content"] != "hi " {
+		t.Errorf("content = %v, want the folded Responses stream", message["content"])
+	}
+	usage, _ := completion["usage"].(map[string]any)
+	if usage["total_tokens"] != float64(18) {
+		t.Errorf("usage = %v", completion["usage"])
+	}
+}
+
+func TestOpenCodeZenResponsesRejectsNonAutoToolChoice(t *testing.T) {
+	upstream := openAIFake(t, func(w http.ResponseWriter, r *http.Request, call chatCall) bool {
+		if r.URL.Path != "/v1/models" {
+			return false
+		}
+		chatJSON(w, http.StatusOK, `{"data":[{"id":"muse-ember-1.1-free","type":"chat","cost":{"text":{"input":{"price":0},"output":{"price":0}}},"api":{"responses":{}}}]}`)
+		return true
+	})
+	adapter := newOpenAICompatible(chatDefinition(t, "opencode_zen"), chatDeps{baseURL: upstream.url() + "/v1"}.deps())
+	if _, err := adapter.ListModels(context.Background()); err != nil {
+		t.Fatalf("list models: %v", err)
+	}
+
+	_, err := adapter.Chat(context.Background(), chatRequest(t, `{"messages":[{"role":"user","content":"hi"}],"tool_choice":"none"}`), providers.Call{ModelID: "muse-ember-1.1-free"})
+	if providers.KindOf(err) != providers.KindBadRequest {
+		t.Fatalf("kind = %q, want bad_request: %v", providers.KindOf(err), err)
+	}
+	if classified := providers.AsProviderError(err); classified == nil || !classified.RequestSpecific {
+		t.Fatalf("request-specific = %v, want the unsupported choice not to count against the model", classified)
+	}
+	for _, call := range upstream.all() {
+		if call.method == http.MethodPost {
+			t.Fatalf("unsupported tool choice reached upstream: %+v", call)
+		}
+	}
+}
+
 func TestOpenCodeZenPreservesParameterlessGateTools(t *testing.T) {
 	upstream := openAIFake(t)
 	adapter := newOpenAICompatible(chatDefinition(t, "opencode_zen"), chatDeps{baseURL: upstream.url() + "/v1"}.deps())
@@ -745,8 +863,10 @@ func TestOpenCodeZenRejectsUnsafeRequiredToolChoice(t *testing.T) {
 	if classified := providers.AsProviderError(err); classified == nil || !classified.RequestSpecific {
 		t.Fatalf("request-specific = %v, want the caller's tool choice not to count against the model", classified)
 	}
-	if calls := upstream.all(); len(calls) != 0 {
-		t.Fatalf("unsafe tool choice reached upstream: %+v", calls)
+	for _, call := range upstream.all() {
+		if call.method == http.MethodPost {
+			t.Fatalf("unsafe tool choice reached upstream: %+v", call)
+		}
 	}
 }
 
@@ -784,7 +904,12 @@ func TestOpenCodeZenKeepsAStableSessionAndCallerTools(t *testing.T) {
 			t.Fatalf("chat %d: %v", i, err)
 		}
 	}
-	calls := upstream.all()
+	var calls []chatCall
+	for _, call := range upstream.all() {
+		if call.method == http.MethodPost {
+			calls = append(calls, call)
+		}
+	}
 	if len(calls) != 2 {
 		t.Fatalf("calls = %d", len(calls))
 	}
