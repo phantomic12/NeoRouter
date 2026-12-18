@@ -147,11 +147,12 @@ func routingFailureOf(err *providers.ProviderError) routing.Failure {
 		return routing.Failure{Kind: routing.KindServer, Message: "The provider failed."}
 	}
 	failure := routing.Failure{
-		Kind:        routing.Kind(err.Kind),
-		Message:     err.Message,
-		Status:      err.Status,
-		NeedsAction: err.NeedsAction,
-		Headers:     err.Headers,
+		Kind:            routing.Kind(err.Kind),
+		Message:         err.Message,
+		Status:          err.Status,
+		NeedsAction:     err.NeedsAction,
+		Headers:         err.Headers,
+		RequestSpecific: err.RequestSpecific,
 	}
 	if err.RetryAfterKnown {
 		retryAfter := err.RetryAfter

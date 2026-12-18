@@ -142,6 +142,12 @@ func TestProviderProblems(t *testing.T) {
 	if err := ClassifyHTTP(402, map[string]any{"error": "Insufficient balance"}, nil); err.Kind != KindPayment {
 		t.Fatalf("balance = %q, want %q", err.Kind, KindPayment)
 	}
+	// OpenCode Zen's anonymous free lane is out of shared allowance, not merely busy.
+	zenHeaders := http.Header{"Retry-After": []string{"4158"}}
+	zen := ClassifyHTTP(429, map[string]any{"type": "error", "error": map[string]any{"type": "FreeUsageLimitError", "message": "Free usage limit reached. Free models work in OpenCode."}}, zenHeaders)
+	if zen.Kind != KindQuotaExhausted || !zen.RetryAfterKnown || zen.RetryAfter != 4158*time.Second {
+		t.Fatalf("zen free limit = %+v", zen)
+	}
 	// A 503 that says when it ends waits until then.
 	outage := ClassifyHTTP(503, map[string]any{"error": map[string]any{"message": "inference is back in 5 min"}}, nil)
 	if outage.Kind != KindServer || !outage.RetryAfterKnown || outage.RetryAfter != 5*time.Minute {

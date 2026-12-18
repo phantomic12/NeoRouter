@@ -196,6 +196,12 @@ func codexRandomUUID() string {
 
 // codexChunks reads the Responses event stream as canonical chunks.
 func codexChunks(body io.Reader, modelID string) iter.Seq2[json.RawMessage, error] {
+	return responsesChunks(body, modelID, codexFailure)
+}
+
+// responsesChunks reads one Responses event stream as canonical chunks, with
+// the provider-specific embedded-error classifier.
+func responsesChunks(body io.Reader, modelID string, failureOf func(*transport.Obj) error) iter.Seq2[json.RawMessage, error] {
 	return func(yield func(json.RawMessage, error) bool) {
 		id := chatCompletionID()
 		created := chatNowSeconds()
@@ -269,7 +275,7 @@ func codexChunks(body io.Reader, modelID string) iter.Seq2[json.RawMessage, erro
 					finish = "length"
 				}
 			case "response.failed", "error":
-				yield(nil, codexFailure(payload))
+				yield(nil, failureOf(payload))
 				return
 			}
 		}

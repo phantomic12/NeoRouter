@@ -86,6 +86,9 @@ type ProviderError struct {
 	// NeedsAction means only a person can fix this (a consent, a verification,
 	// a plan); trying again by itself cannot help.
 	NeedsAction bool
+	// RequestSpecific means the refusal follows from this request's own options,
+	// so it says nothing about the model's general health.
+	RequestSpecific bool
 }
 
 // Error implements error.
@@ -99,18 +102,21 @@ type ErrorOptions struct {
 	Headers     http.Header
 	Learned     *LearnedLimit
 	NeedsAction bool
+	// RequestSpecific means the refusal follows from this request's own options.
+	RequestSpecific bool
 }
 
 // NewError builds a classified failure.
 func NewError(kind Kind, message string, opts ErrorOptions) *ProviderError {
 	err := &ProviderError{
-		Kind:        kind,
-		Message:     message,
-		Status:      opts.Status,
-		Body:        opts.Body,
-		Headers:     opts.Headers,
-		Learned:     opts.Learned,
-		NeedsAction: opts.NeedsAction,
+		Kind:            kind,
+		Message:         message,
+		Status:          opts.Status,
+		Body:            opts.Body,
+		Headers:         opts.Headers,
+		Learned:         opts.Learned,
+		NeedsAction:     opts.NeedsAction,
+		RequestSpecific: opts.RequestSpecific,
 	}
 	if opts.RetryAfter != nil {
 		err.RetryAfter = *opts.RetryAfter
