@@ -3,7 +3,7 @@ module github.com/NeoLabs-Systems/neorouter
 go 1.27
 
 require (
-	github.com/NeoLabs-Systems/neolabs-go v0.3.5-0.20261220232656-99bb50fcc54e
+	github.com/NeoLabs-Systems/neolabs-go v0.3.5-0.20261221184752-74f63a7e5a5d
 	github.com/coder/websocket v1.8.15
 	github.com/ebitengine/purego v0.11.3
 	github.com/emersion/go-imap/v2 v2.0.0-beta.9
